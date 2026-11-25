@@ -1,0 +1,148 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+#include "broadcast-session.hpp"
+#include <QFileInfo>
+
+void Destination::attach(obs_output_t *handle)
+{
+	output = handle;
+	if (!output)
+		return;
+	auto *signals = obs_output_get_signal_handler(output);
+	signal_handler_connect(
+		signals, "start", [](void *data, calldata_t *) { static_cast<Destination *>(data)->started = true; },
+		this);
+	signal_handler_connect(
+		signals, "stop",
+		[](void *data, calldata_t *info) {
+			auto &dest = *static_cast<Destination *>(data);
+			dest.code = int(calldata_int(info, "code"));
+			dest.ended = true;
+		},
+		this);
+}
+
+bool Destination::start(const QString &label, QString &error)
+{
+	if (!output)
+		return true;
+	requested = obs_output_start(output);
+	if (!requested) {
+		error = label;
+		const char *detail = obs_output_get_last_error(output);
+		if (detail && *detail)
+			error += " " + QString::fromUtf8(detail);
+	}
+	return requested;
+}
+
+void Destination::stop(bool force)
+{
+	if (!requested || ended)
+		return;
+
+	if (force || !obs_output_active(output))
+		obs_output_force_stop(output);
+	else
+		obs_output_stop(output);
+}
+
+bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, int bitrate, const QString &file,
+			     obs_service_t *destination, QString &error, const EnhancedPlan *enhanced)
+{
+	path = file;
+	if (path.isEmpty() && !destination) {
+		error = QStringLiteral("Choose a streaming or recording destination.");
+		return false;
+	}
+	if (!path.isEmpty() && QFileInfo::exists(path)) {
+		error = QStringLiteral("The recording already exists. Choose a new filename.");
+		return false;
+	}
+	if (destination && !enhanced) {
+		const char *protocol = obs_service_get_protocol(destination);
+		if (!protocol || (strcmp(protocol, "RTMP") && strcmp(protocol, "RTMPS"))) {
+			error = QStringLiteral("Choose an RTMP or RTMPS service under OBS Settings → Stream.");
+			return false;
+		}
+		OBSDataAutoRelease settings = obs_service_get_settings(destination);
+		service =
+			obs_service_create_private(obs_service_get_id(destination), "Broadcast Cut service", settings);
+		if (!service) {
+			error = QStringLiteral("Could not open the streaming service from this OBS profile.");
+			return false;
+		}
+	}
+	if (!feed.open(delay_ms, track, image, error, enhanced != nullptr, enhanced ? enhanced->vod_track : -1))
+		return false;
+	if (!path.isEmpty()) {
+		OBSDataAutoRelease rc = obs_data_create();
+		obs_data_set_string(rc, "path", path.toUtf8().constData());
+		recording.attach(obs_output_create("mp4_output", "Broadcast Cut recording", rc, nullptr));
+	}
+	if (destination)
+		streaming.attach(obs_output_create("rtmp_output", "Broadcast Cut stream", nullptr, nullptr));
+	if ((!path.isEmpty() && !recording.output) || (destination && !streaming.output)) {
+		error = QStringLiteral("Could not create the protected OBS outputs.");
+		return false;
+	}
+	if (enhanced) {
+		service = obs_service_get_ref(enhanced->service);
+		if (!enhanced_encoders.attach(*enhanced, feed.video, feed.audio, streaming.output, recording.output,
+					      error))
+			return false;
+		qualities = enhanced->config.encoder_configurations.size();
+	} else {
+		OBSDataAutoRelease vc = obs_data_create(), ac = obs_data_create();
+		obs_data_set_int(vc, "bitrate", bitrate);
+		obs_data_set_int(vc, "keyint_sec", 2);
+		obs_data_set_string(vc, "rate_control", "CBR");
+		obs_data_set_string(vc, "preset", "veryfast");
+		obs_data_set_int(ac, "bitrate", 160);
+		if (service)
+			obs_service_apply_encoder_settings(service, vc, ac);
+		video_encoder = obs_video_encoder_create("obs_x264", "Broadcast Cut H.264", vc, nullptr);
+		audio_encoder = obs_audio_encoder_create("ffmpeg_aac", "Broadcast Cut AAC", ac, 0, nullptr);
+		if (!video_encoder || !audio_encoder) {
+			error = QStringLiteral("The OBS x264 and FFmpeg AAC encoders are required.");
+			return false;
+		}
+		obs_encoder_set_video(video_encoder, feed.video);
+		obs_encoder_set_audio(audio_encoder, feed.audio);
+		for (Destination *d : {&recording, &streaming}) {
+			if (!d->output)
+				continue;
+			obs_output_set_video_encoder(d->output, video_encoder);
+			obs_output_set_audio_encoder(d->output, audio_encoder, 0);
+		}
+		if (streaming.output)
+			obs_output_set_service(streaming.output, service);
+	}
+
+	if (waitingForRecording())
+		feed.gate.cut();
+	else if (!recording.start(QStringLiteral("Could not start the protected recording."), error))
+		return false;
+	return streaming.start(QStringLiteral("Could not start the protected stream."), error);
+}
+
+void BroadcastSession::stop(bool force)
+{
+	feed.gate.cut();
+
+	stop_worker.setMaxThreadCount(1);
+	stop_worker.start([this, force] {
+		recording.stop(force);
+		streaming.stop(force);
+	});
+}
+
+BroadcastSession::~BroadcastSession()
+{
+	stop_worker.waitForDone();
+
+	for (Destination *d : {&streaming, &recording}) {
+		if (d->requested && !d->ended)
+			obs_output_force_stop(d->output);
+		d->output = nullptr;
+	}
+}

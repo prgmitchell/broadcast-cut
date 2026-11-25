@@ -1,0 +1,200 @@
+name: Build and package
+
+on:
+  push:
+    branches: [main]
+    tags: ['v[0-9]*', '[0-9]*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.spec.outputs.version }}
+    steps:
+      - uses: actions/checkout@v6
+      - id: spec
+        run: |
+          version=$(jq -er .version buildspec.json)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag ]]; then [[ "${GITHUB_REF_NAME#v}" == "$version" ]]; fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  format:
+    uses: ./.github/workflows/check-format.yaml
+
+  windows:
+    needs: version
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v6
+      - run: cmake --preset windows-ci-x64
+      - run: cmake --build --preset windows-ci-x64 --config Release --parallel
+      - run: cmake --install build_x64 --config Release --prefix stage
+      - name: Build unsigned installer and ZIP
+        run: ./.github/scripts/Package-Windows.ps1 -SourceDirectory stage/broadcast-cut
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64-unsigned
+          path: |
+            release/*.zip
+            release/*-setup-unsigned.exe
+          if-no-files-found: error
+
+  windows-sign:
+    if: github.repository == 'prgmitchell/broadcast-cut' && github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+    needs: windows
+    runs-on: windows-2022
+    environment: windows-release
+    permissions:
+      contents: read
+      id-token: write
+    concurrency:
+      group: windows-release-signing
+      cancel-in-progress: false
+    env:
+      AZURE_ARTIFACT_SIGNING_ENDPOINT: ${{ vars.AZURE_ARTIFACT_SIGNING_ENDPOINT }}
+      AZURE_ARTIFACT_SIGNING_ACCOUNT: ${{ vars.AZURE_ARTIFACT_SIGNING_ACCOUNT }}
+      AZURE_ARTIFACT_SIGNING_PROFILE: ${{ vars.AZURE_ARTIFACT_SIGNING_PROFILE }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64-unsigned
+          path: unsigned
+      - uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906
+        with:
+          client-id: ${{ vars.AZURE_CLIENT_ID }}
+          tenant-id: ${{ vars.AZURE_TENANT_ID }}
+          subscription-id: ${{ vars.AZURE_SUBSCRIPTION_ID }}
+      - name: Sign DLL, installer and uninstaller
+        run: |
+          Install-Module ArtifactSigning -RequiredVersion 0.1.17 -Repository PSGallery -Scope CurrentUser -Force
+          Expand-Archive -Path unsigned/*.zip -DestinationPath stage
+          ./.github/scripts/Package-Windows.ps1 -SourceDirectory stage/broadcast-cut -Signed
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            release/*.zip
+            release/*-setup.exe
+          if-no-files-found: error
+
+  macos:
+    needs: version
+    runs-on: macos-15
+    env:
+      PACKAGE: broadcast-cut-${{ needs.version.outputs.version }}-macos-universal
+    steps:
+      - uses: actions/checkout@v6
+      - name: Import Apple signing identities when configured
+        if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag')
+        id: apple
+        uses: ./.github/actions/setup-macos-codesigning
+        with:
+          codesignIdentity: ${{ secrets.MACOS_SIGNING_APPLICATION_IDENTITY }}
+          installerIdentity: ${{ secrets.MACOS_SIGNING_INSTALLER_IDENTITY }}
+          codesignCertificate: ${{ secrets.MACOS_SIGNING_CERT }}
+          certificatePassword: ${{ secrets.MACOS_SIGNING_CERT_PASSWORD }}
+      - name: Build universal plugin and installer
+        env:
+          CODESIGN_IDENT: ${{ steps.apple.outputs.codesignIdent || '-' }}
+          CODESIGN_TEAM: ${{ steps.apple.outputs.codesignTeam }}
+        run: |
+          cmake --preset macos-ci -DENABLE_CCACHE=OFF
+          cmake --build --preset macos-ci --config Release --parallel
+          cmake --install build_macos --config Release --prefix "$RUNNER_TEMP/stage"
+          bundle="$RUNNER_TEMP/stage/broadcast-cut.plugin"
+          lipo "$bundle/Contents/MacOS/broadcast-cut" -verify_arch arm64 x86_64
+          test -f "$bundle/Contents/Resources/locale/en-US.ini"
+          codesign --verify --strict "$bundle"
+          mkdir -p release
+          ditto -c -k --sequesterRsrc --keepParent "$bundle" "release/$PACKAGE.zip"
+      - name: Finish installer
+        env:
+          IDENTITY: ${{ steps.apple.outputs.installerIdent }}
+          TEAM: ${{ steps.apple.outputs.codesignTeam }}
+          APPLE_ID: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && secrets.MACOS_NOTARIZATION_USERNAME || '' }}
+          APP_PASSWORD: ${{ github.event_name != 'pull_request' && (github.ref == 'refs/heads/main' || github.ref_type == 'tag') && secrets.MACOS_NOTARIZATION_PASSWORD || '' }}
+        run: |
+          pkg="release/$PACKAGE.pkg"
+          if [[ -n "$IDENTITY" ]]; then
+            productsign --sign "$IDENTITY" "$RUNNER_TEMP/stage/broadcast-cut.pkg" "$pkg"
+            pkgutil --check-signature "$pkg"
+            if [[ -n "$APPLE_ID" || -n "$APP_PASSWORD" ]]; then
+              xcrun notarytool submit "$pkg" --apple-id "$APPLE_ID" --team-id "$TEAM" --password "$APP_PASSWORD" --wait
+              xcrun stapler staple "$pkg"
+              xcrun stapler validate "$pkg"
+            fi
+          else
+            cp "$RUNNER_TEMP/stage/broadcast-cut.pkg" "$pkg"
+          fi
+          pkgutil --expand-full "$pkg" "$RUNNER_TEMP/expanded"
+          find "$RUNNER_TEMP/expanded" -path '*/Payload/Library/Application Support/obs-studio/plugins/broadcast-cut.plugin/Contents/MacOS/broadcast-cut' | grep -q .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos-universal
+          path: release/*
+          if-no-files-found: error
+
+  linux:
+    needs: version
+    runs-on: ubuntu-24.04
+    env:
+      PACKAGE: broadcast-cut-${{ needs.version.outputs.version }}-linux-x86_64
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install build dependencies
+        run: |
+          sudo add-apt-repository --yes ppa:obsproject/obs-studio
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config dpkg-dev file libgles2-mesa-dev libsimde-dev obs-studio qt6-base-dev libpci-dev libcurl4-openssl-dev nlohmann-json3-dev
+      - name: Build and package
+        run: |
+          cmake --preset ubuntu-ci-x86_64 -DENABLE_CCACHE=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+          cmake --build build_x86_64 --parallel
+          cpack --config build_x86_64/CPackConfig.cmake -G DEB -D "CPACK_PACKAGE_FILE_NAME=$PACKAGE"
+          deb="release/$PACKAGE.deb"
+          test "$(dpkg-deb -f "$deb" Architecture)" = amd64
+          root="$RUNNER_TEMP/linux-package"
+          dpkg-deb -x "$deb" "$root"
+          so="$root/usr/lib/x86_64-linux-gnu/obs-plugins/broadcast-cut.so"
+          test -f "$root/usr/share/obs/obs-plugins/broadcast-cut/locale/en-US.ini"
+          ldd -r "$so" > "$RUNNER_TEMP/linkage"
+          if grep -E 'not found|undefined symbol' "$RUNNER_TEMP/linkage"; then exit 1; fi
+          tar -cJf "release/$PACKAGE.tar.xz" -C "$root" usr
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-x86_64
+          path: |
+            release/*.deb
+            release/*.tar.xz
+          if-no-files-found: error
+
+  release:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: [version, windows-sign, macos, linux]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: '{windows-x64,linux-x86_64,macos-universal}'
+          merge-multiple: true
+          path: release
+      - name: Check all packages and create draft
+        working-directory: release
+        run: |
+          base="broadcast-cut-$VERSION"
+          files=("$base"-windows-x64{.zip,-setup.exe} "$base"-macos-universal.{pkg,zip} "$base"-linux-x86_64.{deb,tar.xz})
+          sha256sum "${files[@]}" > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --title "Broadcast Cut $VERSION" --generate-notes "${files[@]}" SHA256SUMS.txt
