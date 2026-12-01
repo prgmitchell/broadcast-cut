@@ -1,6 +1,6 @@
 #pragma once
 #include "broadcast-cut.hpp"
-#include "cover-audio.hpp"
+#include "cover-scene.hpp"
 #include <obs.h>
 #include <QString>
 #include <deque>
@@ -15,14 +15,17 @@ public:
 	ProtectedFeed(const ProtectedFeed &) = delete;
 	ProtectedFeed &operator=(const ProtectedFeed &) = delete;
 	BroadcastCut gate;
-	CoverAudio cover_audio;
+	CoverScene cover;
 	video_t *video = nullptr;
 	video_t *camera_video = nullptr;
 	void finishCamera();
+	bool programReady() const;
 	audio_t *audio = nullptr;
-	uint64_t delay_ns = 0;
 
 private:
+	uint64_t delay_ns = 0;
+	std::atomic<uint64_t> program_video_ts{0}, program_audio_ts{0};
+	bool with_audio = false;
 	struct AudioBlock {
 		uint64_t timestamp;
 		uint32_t frames;

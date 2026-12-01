@@ -10,7 +10,7 @@
 #include <QDir>
 #include <QEvent>
 #include <QFile>
-#include <QFileDialog>
+#include <QSignalBlocker>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QLineEdit>
@@ -89,13 +89,24 @@ public:
 		delay->setCurrentIndex(
 			std::max(0, delay->findData(settings.value("delay_ms", safety_delays_ms.front()).toInt())));
 		form->addRow(tr("Safety delay"), delay);
-		addFileRow(form, image, "image", tr("Cover image"), tr("Choose image… (black)"),
-			   tr("Images (*.png *.jpg *.jpeg *.bmp *.webp)"));
-		addFileRow(form, clip, "cover_audio", tr("Cover audio"), tr("Choose audio… (silence)"),
-			   tr("Audio (*.mp3 *.wav *.flac *.ogg *.opus *.m4a *.aac *.aiff);;All files (*)"));
-		loop = new QCheckBox(tr("Loop cover audio"));
-		loop->setChecked(settings.value("loop_audio", false).toBool());
-		form->addRow(QString(), loop);
+		cover = new QComboBox;
+		cover->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+		form->addRow(tr("Cover scene"), cover);
+		refreshScenes();
+		scene_renamed.Connect(
+			obs_get_signal_handler(), "source_rename",
+			[](void *param, calldata_t *data) {
+				if (obs_scene_from_source(static_cast<obs_source_t *>(calldata_ptr(data, "source")))) {
+					auto *self = static_cast<Panel *>(param);
+					QMetaObject::invokeMethod(
+						self, [self] { self->refreshScenes(); }, Qt::QueuedConnection);
+				}
+			},
+			this);
+		connect(cover, &QComboBox::activated, this, [this] {
+			cover_uuid = cover->currentData().toString();
+			obs_frontend_save();
+		});
 		start = new QPushButton(startLabel());
 		start->setCheckable(true);
 		for (auto *box : {stream, record, camera, monitor})
@@ -103,7 +114,6 @@ public:
 				settings.setValue("output_mode", outputMode());
 				updateOptions();
 			});
-		connect(loop, &QCheckBox::toggled, this, [this](bool on) { settings.setValue("loop_audio", on); });
 		connect(prefix, &QLineEdit::textChanged, this,
 			[this](const QString &text) { settings.setValue("recording_prefix", text); });
 		cut = new QPushButton(tr("Cut broadcast"));
@@ -141,18 +151,17 @@ public:
 			return;
 		operator_cut = !operator_cut;
 		if (!operator_cut && !session->waitingForRecording()) {
-			auto now = os_gettime_ns();
-			session->feed.gate.resume(now);
-			ready_at = now + session->feed.delay_ns;
+			session->feed.gate.resume(os_gettime_ns());
 		} else {
 			session->feed.gate.cut();
 			if (operator_cut)
-				session->feed.cover_audio.restart();
+				session->feed.cover.setActive(true);
 		}
 		refresh();
 	}
 	void shutdown()
 	{
+		scene_renamed.Disconnect();
 		cancelPreparation();
 		setupWorker.waitForDone();
 		QCoreApplication::removePostedEvents(this, QEvent::MetaCall);
@@ -171,44 +180,31 @@ public:
 		status->setText(tr("Stream setup canceled."));
 	}
 
-private:
-	struct FileRow {
-		QString path;
-		QPushButton *pick, *clear;
-	};
-	void addFileRow(QFormLayout *form, FileRow &field, const char *key, const QString &label, const QString &empty,
-			const QString &filter)
+	void refreshScenes()
 	{
-		field.path = settings.value(key).toString();
-		auto *row = new QHBoxLayout;
-		field.pick = new QPushButton;
-		field.pick->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
-		field.clear = new QPushButton(tr("Clear"));
-		row->addWidget(field.pick, 1);
-		row->addWidget(field.clear);
-		form->addRow(label, row);
-		auto refreshLabel = [&field, empty] {
-			field.pick->setText(field.path.isEmpty() ? empty : QFileInfo(field.path).fileName());
-			field.pick->setToolTip(field.path);
-			field.clear->setVisible(!field.path.isEmpty());
-		};
-		refreshLabel();
-		connect(field.pick, &QPushButton::clicked, this, [this, &field, key, label, filter, refreshLabel] {
-			auto path = QFileDialog::getOpenFileName(this, label, field.path, filter);
-			if (path.isEmpty())
-				return;
-			field.path = path;
-			settings.setValue(key, path);
-			refreshLabel();
-			updateOptions();
-		});
-		connect(field.clear, &QPushButton::clicked, this, [this, &field, key, refreshLabel] {
-			field.path.clear();
-			settings.remove(key);
-			refreshLabel();
-			updateOptions();
-		});
+		QSignalBlocker block(cover);
+		cover->clear();
+		cover->addItem(tr("Black and silence"), QString());
+		obs_frontend_source_list scenes{};
+		obs_frontend_get_scenes(&scenes);
+		for (size_t i = 0; i < scenes.sources.num; ++i) {
+			auto *s = scenes.sources.array[i];
+			cover->addItem(QString::fromUtf8(obs_source_get_name(s)),
+				       QString::fromUtf8(obs_source_get_uuid(s)));
+		}
+		obs_frontend_source_list_free(&scenes);
+		cover->setCurrentIndex(std::max(0, cover->findData(cover_uuid)));
 	}
+
+	void changingCollection()
+	{
+		cancelPreparation();
+		if (session)
+			session->feed.cover.invalidate();
+	}
+	QString cover_uuid;
+
+private:
 	int outputMode() const
 	{
 		return (stream->isChecked() ? Stream : 0) | (record->isChecked() ? Record : 0) |
@@ -261,12 +257,7 @@ private:
 			box->setEnabled(idle);
 		prefix->setEnabled(idle && record->isChecked());
 		delay->setEnabled(idle);
-		image.pick->setEnabled(idle && (stream->isChecked() || record->isChecked() || camera->isChecked()));
-		image.clear->setEnabled(image.pick->isEnabled() && !image.path.isEmpty());
-		const bool withAudio = stream->isChecked() || record->isChecked() || monitor->isChecked();
-		clip.pick->setEnabled(idle && withAudio);
-		clip.clear->setEnabled(clip.pick->isEnabled() && !clip.path.isEmpty());
-		loop->setEnabled(clip.clear->isEnabled());
+		cover->setEnabled(idle);
 		if (idle) {
 			start->setEnabled(outputMode() != 0);
 			start->setText(startLabel());
@@ -380,12 +371,10 @@ private:
 		options.track = size_t(track - 1);
 		options.bitrate = bitrate;
 		options.recording_path = path;
-		options.image = image.path;
+		options.cover_scene = cover->currentData().toString();
 		options.virtual_camera = camera->isChecked();
 		options.monitor_audio = monitor->isChecked();
-		if (service || !path.isEmpty() || options.monitor_audio)
-			options.cover_audio = clip.path;
-		options.loop_audio = loop->isChecked();
+		options.cover_sound = service || !path.isEmpty() || options.monitor_audio;
 		if (!next->start(options, service, error, plan)) {
 			status->setText(error);
 			return;
@@ -394,7 +383,6 @@ private:
 		state = RunState::running;
 		operator_cut = false;
 		failure.clear();
-		ready_at = os_gettime_ns() + session->feed.delay_ns;
 		enableControls(false);
 		refresh();
 	}
@@ -458,21 +446,20 @@ private:
 				stop();
 				return;
 			}
-			if (!operator_cut) {
-				const auto now = os_gettime_ns();
-				s.feed.gate.resume(now);
-				ready_at = now + s.feed.delay_ns;
-			}
+			if (!operator_cut)
+				s.feed.gate.resume(os_gettime_ns());
 		}
 		const bool covered = operator_cut;
-		if (!covered && !s.waitingForRecording() && os_gettime_ns() >= ready_at)
-			s.feed.cover_audio.stop();
+		const bool missing_cover = s.feed.cover.unavailable();
+		const bool ready = s.feed.programReady();
+		if (missing_cover || ready)
+			s.feed.cover.setActive(false);
 		cut->setChecked(covered);
 		cut->setText(covered ? tr("Resume broadcast") : tr("Cut broadcast"));
-		const QString guard = s.waitingForRecording()      ? tr("Waiting for stream before recording")
-				      : covered                    ? tr("Showing cover")
-				      : os_gettime_ns() < ready_at ? tr("Filling safety delay")
-								   : tr("Delayed program");
+		const QString guard = s.waitingForRecording() ? tr("Waiting for stream before recording")
+				      : covered               ? tr("Showing cover")
+				      : !ready                ? tr("Filling safety delay")
+							      : tr("Delayed program");
 		QStringList destinations;
 		if (s.streaming.requested)
 			destinations << (s.streaming.started ? tr("Streaming") : tr("Stream connecting"));
@@ -484,21 +471,25 @@ private:
 			destinations << tr("Virtual camera");
 		if (s.monitor.active())
 			destinations << tr("Monitoring audio");
-		const auto warning = s.monitor.routingWarning();
+		auto warning = s.monitor.routingWarning();
+		if (missing_cover) {
+			if (!warning.isEmpty())
+				warning += "\n";
+			warning += tr("Cover scene unavailable. Cuts use black and silence.");
+		}
 		status->setText(destinations.join(" · ") + " · " + guard +
 				(warning.isEmpty() ? QString() : "\n" + warning));
 	}
 
-	QComboBox *delay;
-	QCheckBox *stream, *record, *camera, *monitor, *loop;
+	QComboBox *delay, *cover;
+	QCheckBox *stream, *record, *camera, *monitor;
 	QLineEdit *prefix;
-	FileRow image, clip;
 	QPushButton *start, *cut;
 	QLabel *device, *status;
 	QTimer timer;
+	OBSSignal scene_renamed;
 	QString failure;
 	RunState state = RunState::idle;
-	uint64_t ready_at = 0;
 	uint64_t force_at = 0;
 	bool operator_cut = false;
 	uint64_t preparation = 0;
@@ -533,16 +524,27 @@ void cleanup()
 }
 void event(obs_frontend_event type, void *)
 {
-	if (panel &&
-	    (type == OBS_FRONTEND_EVENT_PROFILE_CHANGING || type == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING))
+	if (panel && type == OBS_FRONTEND_EVENT_PROFILE_CHANGING)
 		panel->cancelPreparation();
+	if (panel && type == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGING)
+		panel->changingCollection();
+	if (panel && (type == OBS_FRONTEND_EVENT_FINISHED_LOADING || type == OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED ||
+		      type == OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED))
+		panel->refreshScenes();
 	if (type == OBS_FRONTEND_EVENT_EXIT || type == OBS_FRONTEND_EVENT_SCRIPTING_SHUTDOWN)
 		cleanup();
 }
-void save(obs_data_t *, bool saving, void *)
+void save(obs_data_t *data, bool saving, void *)
 {
-	if (saving)
+	if (!panel)
+		return;
+	if (saving) {
+		obs_data_set_string(data, "broadcast-cut.cover-scene", panel->cover_uuid.toUtf8().constData());
 		saveKey();
+	} else {
+		panel->cover_uuid = QString::fromUtf8(obs_data_get_string(data, "broadcast-cut.cover-scene"));
+		panel->refreshScenes();
+	}
 }
 }
 

@@ -11,8 +11,8 @@ struct SessionOptions {
 	int delay_ms = 0;
 	size_t track = 0;
 	int bitrate = 0;
-	QString recording_path, image, cover_audio;
-	bool loop_audio = false;
+	QString recording_path, cover_scene;
+	bool cover_sound = false;
 	bool virtual_camera = false;
 	bool monitor_audio = false;
 };

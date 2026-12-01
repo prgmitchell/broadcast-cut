@@ -1,10 +1,7 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "protected-feed.hpp"
-#include <media-io/video-scaler.h>
 #include <util/platform.h>
 #include <media-io/video-frame.h>
-#include <QImageReader>
-#include <QPainter>
 #include <algorithm>
 #include <cstring>
 #include <new>
@@ -24,50 +21,6 @@ void copy_rows(uint8_t *dst, size_t ds, const uint8_t *src, size_t ss, size_t by
 		memcpy(dst + i * ds, src + i * ss, bytes);
 }
 
-bool prepare_slate(const QString &path, const video_scale_info &format, std::vector<uint8_t> &slate, QString &error)
-{
-	const size_t y = size_t(format.width) * format.height;
-	std::fill_n(slate.begin(), y, 16);
-	std::fill(slate.begin() + y, slate.end(), 128);
-	if (path.isEmpty())
-		return true;
-	QImageReader reader(path);
-	reader.setAutoTransform(true);
-	auto image = reader.read();
-	if (image.isNull()) {
-		error = QStringLiteral("Could not open the cover image. ") + reader.errorString();
-		return false;
-	}
-	QImage surface(int(format.width), int(format.height), QImage::Format_RGBA8888);
-	if (surface.isNull()) {
-		error = QStringLiteral("Insufficient memory for the cover image.");
-		return false;
-	}
-	surface.fill(Qt::black);
-	QSize fit = image.size().scaled(surface.size(), Qt::KeepAspectRatio);
-	QPainter painter(&surface);
-	painter.setRenderHint(QPainter::SmoothPixmapTransform);
-	painter.drawImage(
-		QRect(QPoint((surface.width() - fit.width()) / 2, (surface.height() - fit.height()) / 2), fit), image);
-	painter.end();
-	auto rgba = format;
-	rgba.format = VIDEO_FORMAT_RGBA;
-	rgba.range = VIDEO_RANGE_FULL;
-	video_scaler_t *scaler = nullptr;
-	if (video_scaler_create(&scaler, &format, &rgba, VIDEO_SCALE_DEFAULT) != VIDEO_SCALER_SUCCESS) {
-		error = QStringLiteral("Could not convert the cover image.");
-		return false;
-	}
-	const uint8_t *src[MAX_AV_PLANES] = {surface.constBits()};
-	uint32_t ss[MAX_AV_PLANES] = {uint32_t(surface.bytesPerLine())};
-	uint8_t *dst[MAX_AV_PLANES] = {slate.data(), slate.data() + y, slate.data() + y + y / 4};
-	uint32_t ds[MAX_AV_PLANES] = {format.width, format.width / 2, format.width / 2};
-	const bool ok = video_scaler_scale(scaler, dst, ds, src, ss);
-	video_scaler_destroy(scaler);
-	if (!ok)
-		error = QStringLiteral("Could not convert the cover image.");
-	return ok;
-}
 }
 
 extern "C" void broadcast_register_video()
@@ -130,8 +83,9 @@ bool ProtectedFeed::openVideo(const SessionOptions &options, bool gpu_view, vide
 		return false;
 	}
 	conversion = {VIDEO_FORMAT_I420, width, height, VIDEO_RANGE_PARTIAL, VIDEO_CS_709};
-	if (!prepare_slate(options.image, conversion, slate, error))
-		return false;
+	const size_t y = size_t(width) * height;
+	std::fill_n(slate.begin(), y, 16);
+	std::fill(slate.begin() + y, slate.end(), 128);
 
 	video_output_info vi{};
 	vi.name = "Broadcast Cut Video";
@@ -191,12 +145,14 @@ bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool wit
 		return false;
 	}
 	track = options.track;
+	with_audio = options.cover_sound;
 	vod_track = vod;
 	delay_ns = uint64_t(options.delay_ms) * 1000000;
 	video_scale_info conversion{};
 	if (with_video && !openVideo(options, gpu_view, conversion, error))
 		return false;
-	if (!cover_audio.open(options.cover_audio, options.loop_audio, rate, error))
+	if (!cover.open(options.cover_scene, with_video ? &conversion : nullptr, options.cover_sound ? rate : 0, track,
+			vod, error))
 		return false;
 	audio_output_info ai{};
 	ai.name = "Broadcast Cut Audio";
@@ -266,20 +222,29 @@ void ProtectedFeed::capture_video(void *data, video_data *frame)
 		f.oldest = (f.oldest + 1) % f.slots;
 		--f.count;
 	}
-	uint8_t *content = f.slate.data();
-	if (f.timestamps[f.oldest] <= target && f.gate.allows(f.timestamps[f.oldest]))
+	uint8_t *content;
+	if (f.timestamps[f.oldest] <= target && f.gate.allows(f.timestamps[f.oldest])) {
 		content = f.pixels.data() + f.oldest * f.frame_bytes;
+		f.program_video_ts = f.timestamps[f.oldest];
+	} else if (!(content = f.cover.videoFrame()))
+		content = f.slate.data();
 	if (f.source) {
 		const size_t y = size_t(f.width) * f.height;
 		f.source_frame.data[0] = content;
-		f.source_frame.data[1] = content + y;
-		f.source_frame.data[2] = content + y + y / 4;
+		f.source_frame.data[1] = f.source_frame.data[0] + y;
+		f.source_frame.data[2] = f.source_frame.data[1] + y / 4;
 		f.source_frame.timestamp = frame->timestamp;
 		obs_source_output_video(f.source, &f.source_frame);
 		if (!f.camera_video)
 			return;
 	}
 	f.writeVideo(f.camera_video ? f.camera_video : f.video, content, frame->timestamp);
+}
+
+bool ProtectedFeed::programReady() const
+{
+	return (!video || gate.allows(program_video_ts.load())) &&
+	       (!with_audio || gate.allows(program_audio_ts.load()));
 }
 
 void ProtectedFeed::finishCamera()
@@ -334,9 +299,11 @@ bool ProtectedFeed::play_audio(void *data, uint64_t start, uint64_t, uint64_t *t
 		return true;
 	uint64_t target = start - f.delay_ns;
 	if (!f.gate.allows(target)) {
-		f.cover_audio.render(mixes, out);
+		f.cover.renderAudio(mixes, out);
 		return true;
 	}
+	if (mixes)
+		f.program_audio_ts = target;
 	std::lock_guard<std::mutex> lock(f.audio_mutex);
 	for (size_t mix = 0; mix < 2; ++mix) {
 		if (!(mixes & (1u << mix)))

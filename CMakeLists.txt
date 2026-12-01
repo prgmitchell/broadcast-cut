@@ -30,7 +30,7 @@ target_sources(
     src/broadcast-panel.cpp
     src/broadcast-session.cpp
     src/protected-feed.cpp
-    src/cover-audio.cpp
+    src/cover-scene.cpp
     src/cable-monitor.cpp
     src/enhanced-broadcast.cpp
 )
