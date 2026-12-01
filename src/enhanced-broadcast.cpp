@@ -205,8 +205,10 @@ void prepare_enhanced(config_t *profile, obs_service_t *service, QString key, si
 	bool localOverride = false;
 	if (overrideIndex >= 0 && overrideIndex + 1 < args.size()) {
 		endpoint = QUrl(args.at(overrideIndex + 1));
+#ifdef BROADCAST_CUT_ALLOW_LOCAL_CONFIG
 		localOverride = (endpoint.host() == "127.0.0.1" || endpoint.host() == "::1") &&
 				(endpoint.scheme() == "http" || endpoint.scheme() == "https");
+#endif
 	}
 	if (!endpoint.userInfo().isEmpty() ||
 	    (!localOverride && (endpoint.scheme() != "https" || !endpoint.host().endsWith(".twitch.tv"))))
