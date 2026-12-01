@@ -14,6 +14,7 @@ struct SessionOptions {
 	QString recording_path, image, cover_audio;
 	bool loop_audio = false;
 	bool virtual_camera = false;
+	bool monitor_audio = false;
 };
 
 class BroadcastCut {

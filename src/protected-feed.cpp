@@ -183,7 +183,7 @@ bool ProtectedFeed::openVideo(const SessionOptions &options, bool gpu_view, vide
 	return true;
 }
 
-bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool gpu_view, int vod)
+bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool with_video, bool gpu_view, int vod)
 {
 	if (options.delay_ms < safety_delays_ms.front() || options.delay_ms > safety_delays_ms.back() ||
 	    options.track >= MAX_AUDIO_MIXES || !obs_get_audio()) {
@@ -194,7 +194,7 @@ bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool gpu
 	vod_track = vod;
 	delay_ns = uint64_t(options.delay_ms) * 1000000;
 	video_scale_info conversion{};
-	if (!openVideo(options, gpu_view, conversion, error))
+	if (with_video && !openVideo(options, gpu_view, conversion, error))
 		return false;
 	if (!cover_audio.open(options.cover_audio, options.loop_audio, rate, error))
 		return false;
@@ -214,7 +214,8 @@ bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool gpu
 	obs_add_raw_audio_callback(track, &ac, capture_audio, this);
 	if (vod_track >= 0 && size_t(vod_track) != track)
 		obs_add_raw_audio_callback(size_t(vod_track), &ac, capture_audio, this);
-	obs_add_raw_video_callback(&conversion, capture_video, this);
+	if (video)
+		obs_add_raw_video_callback(&conversion, capture_video, this);
 	connected = true;
 	return true;
 }
@@ -225,7 +226,8 @@ ProtectedFeed::~ProtectedFeed()
 		obs_remove_raw_audio_callback(track, capture_audio, this);
 		if (vod_track >= 0 && size_t(vod_track) != track)
 			obs_remove_raw_audio_callback(size_t(vod_track), capture_audio, this);
-		obs_remove_raw_video_callback(capture_video, this);
+		if (video)
+			obs_remove_raw_video_callback(capture_video, this);
 	}
 	if (audio)
 		audio_output_close(audio);

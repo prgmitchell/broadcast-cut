@@ -19,6 +19,7 @@
 #include <QPushButton>
 #include <QSettings>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTimer>
 #include <QCheckBox>
 #include <QRegularExpression>
@@ -29,7 +30,7 @@ namespace {
 const char dock_id[] = "broadcast-cut.controls";
 const char key_id[] = "BroadcastCut.Toggle";
 enum class RunState { idle, preparing, running, stopping };
-enum OutputMode { Stream = 1, Record = 2, Camera = 4, StreamAndRecord = Stream | Record };
+enum OutputMode { Stream = 1, Record = 2, Camera = 4, Monitor = 8, StreamAndRecord = Stream | Record };
 
 class Panel final : public QWidget {
 public:
@@ -45,7 +46,13 @@ public:
 		record = new QCheckBox(tr("Record"));
 		camera = new QCheckBox(tr("Virtual camera"));
 		const int previousMode = settings.value("record_only", false).toBool() ? Record : StreamAndRecord;
-		const int savedMode = settings.value("output_mode", previousMode).toInt();
+		int savedMode = settings.value("output_mode", previousMode).toInt();
+		if (settings.contains("camera_audio")) {
+			if ((savedMode & Camera) && settings.value("camera_audio").toBool())
+				savedMode |= Monitor;
+			settings.setValue("output_mode", savedMode);
+			settings.remove("camera_audio");
+		}
 		for (auto *box : {stream, record, camera})
 			outputs->addWidget(box);
 		stream->setChecked(savedMode & Stream);
@@ -53,6 +60,21 @@ public:
 		camera->setChecked(savedMode & Camera);
 		outputs->addStretch();
 		layout->addLayout(outputs);
+		monitor = new QCheckBox(tr("Send audio to OBS monitoring device"));
+		monitor->setChecked(savedMode & Monitor);
+		auto *monitorRow = new QVBoxLayout;
+		monitorRow->setSpacing(layout->spacing() / 3);
+		monitorRow->addWidget(monitor);
+		device = new QLabel;
+		device->setProperty("class", "text-muted");
+		device->setTextFormat(Qt::PlainText);
+		device->setWordWrap(true);
+		device->setIndent(monitor->style()->pixelMetric(QStyle::PM_IndicatorWidth, nullptr, monitor) +
+				  monitor->style()->pixelMetric(QStyle::PM_CheckBoxLabelSpacing, nullptr, monitor));
+		device->setToolTip(tr("Change the monitoring device in OBS Settings → Audio."));
+		monitorRow->addWidget(device);
+		layout->addLayout(monitorRow);
+		refreshDevice();
 		auto *form = new QFormLayout;
 		form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
 		layout->addSpacing(layout->spacing());
@@ -76,7 +98,7 @@ public:
 		form->addRow(QString(), loop);
 		start = new QPushButton(startLabel());
 		start->setCheckable(true);
-		for (auto *box : {stream, record, camera})
+		for (auto *box : {stream, record, camera, monitor})
 			connect(box, &QCheckBox::toggled, this, [this] {
 				settings.setValue("output_mode", outputMode());
 				updateOptions();
@@ -190,7 +212,7 @@ private:
 	int outputMode() const
 	{
 		return (stream->isChecked() ? Stream : 0) | (record->isChecked() ? Record : 0) |
-		       (camera->isChecked() ? Camera : 0);
+		       (camera->isChecked() ? Camera : 0) | (monitor->isChecked() ? Monitor : 0);
 	}
 	static int streamTrack(config_t *profile)
 	{
@@ -199,6 +221,21 @@ private:
 			       ? std::clamp(int(config_get_int(profile, "AdvOut", "TrackIndex")), 1,
 					    int(MAX_AUDIO_MIXES))
 			       : 1;
+	}
+	void refreshDevice()
+	{
+		const char *name = nullptr, *id = nullptr;
+		obs_get_audio_monitoring_device(&name, &id);
+		QString destination = QString::fromUtf8(name);
+		if (!obs_audio_monitoring_available())
+			destination = tr("Unavailable");
+		else if (id && strcmp(id, "default") == 0)
+			destination = tr("System default");
+		else if (destination.isEmpty())
+			destination = tr("No device selected");
+		const QString text = tr("Device: %1").arg(destination);
+		if (text != device->text())
+			device->setText(text);
 	}
 	QString startLabel() const
 	{
@@ -211,6 +248,8 @@ private:
 			return tr("Start protected stream and recording");
 		case Camera:
 			return tr("Start protected virtual camera");
+		case Monitor:
+			return tr("Start protected audio");
 		default:
 			return tr("Start protected outputs");
 		}
@@ -218,13 +257,13 @@ private:
 	void updateOptions()
 	{
 		const bool idle = state == RunState::idle;
-		for (auto *box : {stream, record, camera})
+		for (auto *box : {stream, record, camera, monitor})
 			box->setEnabled(idle);
 		prefix->setEnabled(idle && record->isChecked());
 		delay->setEnabled(idle);
 		image.pick->setEnabled(idle && (stream->isChecked() || record->isChecked() || camera->isChecked()));
 		image.clear->setEnabled(image.pick->isEnabled() && !image.path.isEmpty());
-		const bool withAudio = stream->isChecked() || record->isChecked();
+		const bool withAudio = stream->isChecked() || record->isChecked() || monitor->isChecked();
 		clip.pick->setEnabled(idle && withAudio);
 		clip.clear->setEnabled(clip.pick->isEnabled() && !clip.path.isEmpty());
 		loop->setEnabled(clip.clear->isEnabled());
@@ -343,7 +382,8 @@ private:
 		options.recording_path = path;
 		options.image = image.path;
 		options.virtual_camera = camera->isChecked();
-		if (service || !path.isEmpty())
+		options.monitor_audio = monitor->isChecked();
+		if (service || !path.isEmpty() || options.monitor_audio)
 			options.cover_audio = clip.path;
 		options.loop_audio = loop->isChecked();
 		if (!next->start(options, service, error, plan)) {
@@ -379,6 +419,7 @@ private:
 	}
 	void refresh()
 	{
+		refreshDevice();
 		if (!session)
 			return;
 		auto &s = *session;
@@ -441,15 +482,19 @@ private:
 			destinations << tr("Recording");
 		if (s.hasCamera())
 			destinations << tr("Virtual camera");
-		status->setText(destinations.join(" · ") + " · " + guard);
+		if (s.monitor.active())
+			destinations << tr("Monitoring audio");
+		const auto warning = s.monitor.routingWarning();
+		status->setText(destinations.join(" · ") + " · " + guard +
+				(warning.isEmpty() ? QString() : "\n" + warning));
 	}
 
 	QComboBox *delay;
-	QCheckBox *stream, *record, *camera, *loop;
+	QCheckBox *stream, *record, *camera, *monitor, *loop;
 	QLineEdit *prefix;
 	FileRow image, clip;
 	QPushButton *start, *cut;
-	QLabel *status;
+	QLabel *device, *status;
 	QTimer timer;
 	QString failure;
 	RunState state = RunState::idle;

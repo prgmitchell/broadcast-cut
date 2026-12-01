@@ -1,5 +1,6 @@
 #pragma once
 #include "protected-feed.hpp"
+#include "cable-monitor.hpp"
 #include "enhanced-broadcast.hpp"
 #include <obs.hpp>
 
@@ -23,6 +24,7 @@ public:
 	bool cameraActive() const;
 	bool hasCamera() const { return camera != nullptr; }
 	ProtectedFeed feed;
+	CableMonitor monitor;
 	QString path;
 	size_t qualities = 0;
 	Destination recording, streaming;

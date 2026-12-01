@@ -53,7 +53,8 @@ bool BroadcastSession::start(const SessionOptions &options, obs_service_t *desti
 			     const EnhancedPlan *enhanced)
 {
 	path = options.recording_path;
-	if (!destination && path.isEmpty() && !options.virtual_camera) {
+	const bool with_video = destination || !path.isEmpty() || options.virtual_camera;
+	if (!with_video && !options.monitor_audio) {
 		error = QStringLiteral("Choose at least one output.");
 		return false;
 	}
@@ -80,7 +81,9 @@ bool BroadcastSession::start(const SessionOptions &options, obs_service_t *desti
 			return false;
 		}
 	}
-	if (!feed.open(options, error, enhanced != nullptr, enhanced ? enhanced->vod_track : -1))
+	if (!feed.open(options, error, with_video, enhanced != nullptr, enhanced ? enhanced->vod_track : -1))
+		return false;
+	if (options.monitor_audio && !monitor.open(feed.audio, error))
 		return false;
 	if (!path.isEmpty()) {
 		QFile reservation(path);

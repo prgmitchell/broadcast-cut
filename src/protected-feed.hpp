@@ -9,7 +9,7 @@
 
 class ProtectedFeed {
 public:
-	bool open(const SessionOptions &options, QString &error, bool gpu_view, int vod_track);
+	bool open(const SessionOptions &options, QString &error, bool with_video, bool gpu_view, int vod_track);
 	~ProtectedFeed();
 	ProtectedFeed() = default;
 	ProtectedFeed(const ProtectedFeed &) = delete;

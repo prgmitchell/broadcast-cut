@@ -8,10 +8,12 @@ OBS_MODULE_USE_DEFAULT_LOCALE(PLUGIN_NAME, "en-US")
 extern void broadcast_panel_load(void);
 extern void broadcast_panel_unload(void);
 extern void broadcast_register_video(void);
+extern void broadcast_register_monitor(void);
 
 bool obs_module_load(void)
 {
 	broadcast_register_video();
+	broadcast_register_monitor();
 	return true;
 }
 

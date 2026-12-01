@@ -30,6 +30,7 @@ target_sources(
     src/broadcast-session.cpp
     src/protected-feed.cpp
     src/cover-audio.cpp
+    src/cable-monitor.cpp
     src/enhanced-broadcast.cpp
 )
 target_link_libraries(
