@@ -13,8 +13,8 @@ Close OBS and install the package for your platform.
 ## Use it
 
 1. Open **Docks → Broadcast Cut**. Choose your outputs and safety delay. For recordings, you can change the prefix or leave it blank for just the timestamp. For example, `Match` produces `Match 2026-11-30 18-45-00.mp4`.
-2. Choose an optional cover image. The default cover is black.
-3. Start from the dock. Press **Cut broadcast** before the delay runs out to discard the buffered footage, show the cover, and silence the audio. The regular OBS start buttons bypass the delay.
+2. Choose an optional cover image and audio file. The default cover is black and silent. Enable **Loop cover audio** to repeat the clip, or let it play once and fall silent.
+3. Start from the dock. Press **Cut broadcast** before the delay runs out to discard the buffered footage, show the cover, and start the clip from the beginning. The regular OBS start buttons bypass the delay.
 4. Press **Resume broadcast** when it’s safe. The cover stays up for one full delay while fresh footage fills the buffer.
 
 You can bind **Broadcast Cut: cut / resume protected feed** under **Settings → Hotkeys**. For YouTube, select **YouTube – RTMPS** in OBS. With Twitch Enhanced Broadcasting enabled, one cut covers every quality of the main SDR canvas, the optional VOD audio track, and the dock’s recording.

@@ -196,6 +196,8 @@ bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool gpu
 	video_scale_info conversion{};
 	if (!openVideo(options, gpu_view, conversion, error))
 		return false;
+	if (!cover_audio.open(options.cover_audio, options.loop_audio, rate, error))
+		return false;
 	audio_output_info ai{};
 	ai.name = "Broadcast Cut Audio";
 	ai.samples_per_sec = rate;
@@ -329,8 +331,10 @@ bool ProtectedFeed::play_audio(void *data, uint64_t start, uint64_t, uint64_t *t
 	if (start < f.delay_ns)
 		return true;
 	uint64_t target = start - f.delay_ns;
-	if (!f.gate.allows(target))
+	if (!f.gate.allows(target)) {
+		f.cover_audio.render(mixes, out);
 		return true;
+	}
 	std::lock_guard<std::mutex> lock(f.audio_mutex);
 	for (size_t mix = 0; mix < 2; ++mix) {
 		if (!(mixes & (1u << mix)))

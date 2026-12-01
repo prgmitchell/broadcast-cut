@@ -69,6 +69,11 @@ public:
 		form->addRow(tr("Safety delay"), delay);
 		addFileRow(form, image, "image", tr("Cover image"), tr("Choose image… (black)"),
 			   tr("Images (*.png *.jpg *.jpeg *.bmp *.webp)"));
+		addFileRow(form, clip, "cover_audio", tr("Cover audio"), tr("Choose audio… (silence)"),
+			   tr("Audio (*.mp3 *.wav *.flac *.ogg *.opus *.m4a *.aac *.aiff);;All files (*)"));
+		loop = new QCheckBox(tr("Loop cover audio"));
+		loop->setChecked(settings.value("loop_audio", false).toBool());
+		form->addRow(QString(), loop);
 		start = new QPushButton(startLabel());
 		start->setCheckable(true);
 		for (auto *box : {stream, record, camera})
@@ -76,6 +81,7 @@ public:
 				settings.setValue("output_mode", outputMode());
 				updateOptions();
 			});
+		connect(loop, &QCheckBox::toggled, this, [this](bool on) { settings.setValue("loop_audio", on); });
 		connect(prefix, &QLineEdit::textChanged, this,
 			[this](const QString &text) { settings.setValue("recording_prefix", text); });
 		cut = new QPushButton(tr("Cut broadcast"));
@@ -118,6 +124,8 @@ public:
 			ready_at = now + session->feed.delay_ns;
 		} else {
 			session->feed.gate.cut();
+			if (operator_cut)
+				session->feed.cover_audio.restart();
 		}
 		refresh();
 	}
@@ -216,6 +224,10 @@ private:
 		delay->setEnabled(idle);
 		image.pick->setEnabled(idle && (stream->isChecked() || record->isChecked() || camera->isChecked()));
 		image.clear->setEnabled(image.pick->isEnabled() && !image.path.isEmpty());
+		const bool withAudio = stream->isChecked() || record->isChecked();
+		clip.pick->setEnabled(idle && withAudio);
+		clip.clear->setEnabled(clip.pick->isEnabled() && !clip.path.isEmpty());
+		loop->setEnabled(clip.clear->isEnabled());
 		if (idle) {
 			start->setEnabled(outputMode() != 0);
 			start->setText(startLabel());
@@ -331,6 +343,9 @@ private:
 		options.recording_path = path;
 		options.image = image.path;
 		options.virtual_camera = camera->isChecked();
+		if (service || !path.isEmpty())
+			options.cover_audio = clip.path;
+		options.loop_audio = loop->isChecked();
 		if (!next->start(options, service, error, plan)) {
 			status->setText(error);
 			return;
@@ -409,10 +424,12 @@ private:
 			}
 		}
 		const bool covered = operator_cut;
+		if (!covered && !s.waitingForRecording() && os_gettime_ns() >= ready_at)
+			s.feed.cover_audio.stop();
 		cut->setChecked(covered);
 		cut->setText(covered ? tr("Resume broadcast") : tr("Cut broadcast"));
 		const QString guard = s.waitingForRecording()      ? tr("Waiting for stream before recording")
-				      : covered                    ? tr("Cover image and silence")
+				      : covered                    ? tr("Showing cover")
 				      : os_gettime_ns() < ready_at ? tr("Filling safety delay")
 								   : tr("Delayed program");
 		QStringList destinations;
@@ -428,9 +445,9 @@ private:
 	}
 
 	QComboBox *delay;
-	QCheckBox *stream, *record, *camera;
+	QCheckBox *stream, *record, *camera, *loop;
 	QLineEdit *prefix;
-	FileRow image;
+	FileRow image, clip;
 	QPushButton *start, *cut;
 	QLabel *status;
 	QTimer timer;

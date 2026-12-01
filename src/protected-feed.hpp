@@ -1,5 +1,6 @@
 #pragma once
 #include "broadcast-cut.hpp"
+#include "cover-audio.hpp"
 #include <obs.h>
 #include <QString>
 #include <deque>
@@ -14,6 +15,7 @@ public:
 	ProtectedFeed(const ProtectedFeed &) = delete;
 	ProtectedFeed &operator=(const ProtectedFeed &) = delete;
 	BroadcastCut gate;
+	CoverAudio cover_audio;
 	video_t *video = nullptr;
 	video_t *camera_video = nullptr;
 	void finishCamera();
