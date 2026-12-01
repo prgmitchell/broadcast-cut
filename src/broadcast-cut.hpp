@@ -1,10 +1,19 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <QString>
 #include <array>
 #include <atomic>
 #include <cstdint>
 
 inline constexpr std::array safety_delays_ms{500, 1000, 2000, 3000, 5000, 10000};
+
+struct SessionOptions {
+	int delay_ms = 0;
+	size_t track = 0;
+	int bitrate = 0;
+	QString recording_path, image;
+	bool virtual_camera = false;
+};
 
 class BroadcastCut {
 public:

@@ -1,7 +1,9 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "broadcast-session.hpp"
+#include <obs-frontend-api.h>
 #include <QFile>
 #include <QFileInfo>
+#include <QThread>
 
 void Destination::attach(obs_output_t *handle)
 {
@@ -47,13 +49,22 @@ void Destination::stop(bool force)
 		obs_output_stop(output);
 }
 
-bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, int bitrate, const QString &file,
-			     obs_service_t *destination, QString &error, const EnhancedPlan *enhanced)
+bool BroadcastSession::start(const SessionOptions &options, obs_service_t *destination, QString &error,
+			     const EnhancedPlan *enhanced)
 {
-	path = file;
-	if (path.isEmpty() && !destination) {
-		error = QStringLiteral("Choose a streaming or recording destination.");
+	path = options.recording_path;
+	if (!destination && path.isEmpty() && !options.virtual_camera) {
+		error = QStringLiteral("Choose at least one output.");
 		return false;
+	}
+	if (options.virtual_camera) {
+		camera = obs_frontend_get_virtualcam_output();
+		if (!camera || obs_output_active(camera)) {
+			error = camera ? QStringLiteral("Stop the regular OBS Virtual Camera first.")
+				       : QStringLiteral(
+						 "OBS Virtual Camera is unavailable. Check the OBS camera installation.");
+			return false;
+		}
 	}
 	if (destination && !enhanced) {
 		const char *protocol = obs_service_get_protocol(destination);
@@ -69,7 +80,7 @@ bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, i
 			return false;
 		}
 	}
-	if (!feed.open(delay_ms, track, image, error, enhanced != nullptr, enhanced ? enhanced->vod_track : -1))
+	if (!feed.open(options, error, enhanced != nullptr, enhanced ? enhanced->vod_track : -1))
 		return false;
 	if (!path.isEmpty()) {
 		QFile reservation(path);
@@ -98,9 +109,9 @@ bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, i
 					      error))
 			return false;
 		qualities = enhanced->config.encoder_configurations.size();
-	} else {
+	} else if (destination || recording.output) {
 		OBSDataAutoRelease vc = obs_data_create(), ac = obs_data_create();
-		obs_data_set_int(vc, "bitrate", bitrate);
+		obs_data_set_int(vc, "bitrate", options.bitrate);
 		obs_data_set_int(vc, "keyint_sec", 2);
 		obs_data_set_string(vc, "rate_control", "CBR");
 		obs_data_set_string(vc, "preset", "veryfast");
@@ -125,6 +136,15 @@ bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, i
 			obs_output_set_service(streaming.output, service);
 	}
 
+	if (camera) {
+		obs_output_set_media(camera, feed.camera_video, nullptr);
+		if (!obs_output_start(camera)) {
+			const char *detail = obs_output_get_last_error(camera);
+			error = QStringLiteral("Could not start the protected virtual camera. ") +
+				QString::fromUtf8(detail ? detail : "");
+			return false;
+		}
+	}
 	if (waitingForRecording())
 		feed.gate.cut();
 	else if (!recording.start(QStringLiteral("Could not start the protected recording."), error))
@@ -132,9 +152,24 @@ bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, i
 	return streaming.start(QStringLiteral("Could not start the protected stream."), error);
 }
 
+bool BroadcastSession::cameraActive() const
+{
+	return camera && feed.camera_video && obs_output_video(camera) == feed.camera_video &&
+	       obs_output_active(camera);
+}
+
+void BroadcastSession::stopCamera()
+{
+	if (cameraActive()) {
+		obs_output_stop(camera);
+		feed.finishCamera();
+	}
+}
+
 void BroadcastSession::stop(bool force)
 {
 	feed.gate.cut();
+	stopCamera();
 
 	stop_worker.setMaxThreadCount(1);
 	stop_worker.start([this, force] {
@@ -146,6 +181,12 @@ void BroadcastSession::stop(bool force)
 BroadcastSession::~BroadcastSession()
 {
 	stop_worker.waitForDone();
+	feed.gate.cut();
+	stopCamera();
+	while (cameraActive())
+		QThread::msleep(5);
+	if (camera && feed.camera_video && obs_output_video(camera) == feed.camera_video)
+		obs_output_set_media(camera, obs_get_video(), nullptr);
 
 	for (Destination *d : {&streaming, &recording}) {
 		if (d->requested && !d->ended)

@@ -8,14 +8,15 @@
 
 class ProtectedFeed {
 public:
-	bool open(int delay_ms, size_t track, const QString &image, QString &error, bool gpu_view = false,
-		  int vod_track = -1);
+	bool open(const SessionOptions &options, QString &error, bool gpu_view, int vod_track);
 	~ProtectedFeed();
 	ProtectedFeed() = default;
 	ProtectedFeed(const ProtectedFeed &) = delete;
 	ProtectedFeed &operator=(const ProtectedFeed &) = delete;
 	BroadcastCut gate;
 	video_t *video = nullptr;
+	video_t *camera_video = nullptr;
+	void finishCamera();
 	audio_t *audio = nullptr;
 	uint64_t delay_ns = 0;
 
@@ -25,7 +26,9 @@ private:
 		uint32_t frames;
 		float planes[2][AUDIO_OUTPUT_FRAMES];
 	};
+	bool openVideo(const SessionOptions &options, bool gpu_view, video_scale_info &conversion, QString &error);
 	static void capture_video(void *, video_data *);
+	void writeVideo(video_t *target, const uint8_t *content, uint64_t timestamp);
 	static void capture_audio(void *, size_t, audio_data *);
 	static bool play_audio(void *, uint64_t, uint64_t, uint64_t *, uint32_t, audio_output_data *);
 	size_t track = 0;
@@ -39,6 +42,7 @@ private:
 	std::vector<uint8_t> pixels, slate;
 	std::vector<uint64_t> timestamps;
 	std::mutex audio_mutex;
+	std::mutex video_mutex;
 	std::deque<AudioBlock> blocks[2];
 	bool connected = false;
 };

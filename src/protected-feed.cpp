@@ -87,16 +87,16 @@ extern "C" void broadcast_register_video()
 	obs_register_source(&info);
 }
 
-bool ProtectedFeed::open(int delay_ms, size_t mix, const QString &image, QString &error, bool gpu_view, int vod)
+bool ProtectedFeed::openVideo(const SessionOptions &options, bool gpu_view, video_scale_info &conversion,
+			      QString &error)
 {
 	if (obs_get_version() < MAKE_SEMANTIC_VERSION(31, 1, 2)) {
 		error = QStringLiteral("Broadcast Cut requires OBS 31.1.2 or newer for private video output.");
 		return false;
 	}
 	obs_video_info v{};
-	if (delay_ms < safety_delays_ms.front() || delay_ms > safety_delays_ms.back() || mix >= MAX_AUDIO_MIXES ||
-	    !obs_get_video_info(&v) || !obs_get_audio() || !v.fps_den || !v.fps_num) {
-		error = QStringLiteral("OBS program audio and video must be available.");
+	if (!obs_get_video_info(&v) || !v.fps_den || !v.fps_num) {
+		error = QStringLiteral("OBS program video must be available.");
 		return false;
 	}
 	width = v.output_width;
@@ -105,12 +105,9 @@ bool ProtectedFeed::open(int delay_ms, size_t mix, const QString &image, QString
 		error = QStringLiteral("Choose an even OBS output width and height up to 16384 pixels.");
 		return false;
 	}
-	track = mix;
-	vod_track = vod;
-	delay_ns = uint64_t(delay_ms) * 1000000;
 	frame_bytes = size_t(width) * height * 3 / 2;
 	const uint64_t frame_count =
-		(uint64_t(v.fps_num) * delay_ms + 1000ULL * v.fps_den - 1) / (1000ULL * v.fps_den) + 3;
+		(uint64_t(v.fps_num) * options.delay_ms + 1000ULL * v.fps_den - 1) / (1000ULL * v.fps_den) + 3;
 	const uint64_t required = frame_count * (frame_bytes + sizeof(uint64_t)) + frame_bytes;
 	const uint64_t required_mib = (required + mib - 1) / mib;
 	const uint64_t available = os_get_sys_free_size();
@@ -132,8 +129,8 @@ bool ProtectedFeed::open(int delay_ms, size_t mix, const QString &image, QString
 		error = QStringLiteral("Could not allocate %1 MiB of RAM for the delay buffer.").arg(required_mib);
 		return false;
 	}
-	video_scale_info conversion{VIDEO_FORMAT_I420, width, height, VIDEO_RANGE_PARTIAL, VIDEO_CS_709};
-	if (!prepare_slate(image, conversion, slate, error))
+	conversion = {VIDEO_FORMAT_I420, width, height, VIDEO_RANGE_PARTIAL, VIDEO_CS_709};
+	if (!prepare_slate(options.image, conversion, slate, error))
 		return false;
 
 	video_output_info vi{};
@@ -146,15 +143,7 @@ bool ProtectedFeed::open(int delay_ms, size_t mix, const QString &image, QString
 	vi.cache_size = 4;
 	vi.colorspace = conversion.colorspace;
 	vi.range = conversion.range;
-	audio_output_info ai{};
-	ai.name = "Broadcast Cut Audio";
-	ai.samples_per_sec = rate;
-	ai.format = AUDIO_FORMAT_FLOAT_PLANAR;
-	ai.speakers = SPEAKERS_STEREO;
-	ai.input_callback = play_audio;
-	ai.input_param = this;
 	if (gpu_view) {
-
 		view = obs_view_create();
 		source = obs_source_create_private("broadcast_cut_protected_video", "Broadcast Cut Video", nullptr);
 		if (view && source) {
@@ -179,8 +168,43 @@ bool ProtectedFeed::open(int delay_ms, size_t mix, const QString &image, QString
 	} else {
 		video_output_open(&video, &vi);
 	}
-	if (!video || audio_output_open(&audio, &ai) != AUDIO_OUTPUT_SUCCESS) {
-		error = QStringLiteral("Could not create the protected program output.");
+	if (options.virtual_camera) {
+		if (gpu_view) {
+			vi.name = "Broadcast Cut Virtual Camera";
+			video_output_open(&camera_video, &vi);
+		} else {
+			camera_video = video;
+		}
+	}
+	if (!video || (options.virtual_camera && !camera_video)) {
+		error = QStringLiteral("Could not create the protected video output.");
+		return false;
+	}
+	return true;
+}
+
+bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool gpu_view, int vod)
+{
+	if (options.delay_ms < safety_delays_ms.front() || options.delay_ms > safety_delays_ms.back() ||
+	    options.track >= MAX_AUDIO_MIXES || !obs_get_audio()) {
+		error = QStringLiteral("Check the safety delay and OBS program audio settings.");
+		return false;
+	}
+	track = options.track;
+	vod_track = vod;
+	delay_ns = uint64_t(options.delay_ms) * 1000000;
+	video_scale_info conversion{};
+	if (!openVideo(options, gpu_view, conversion, error))
+		return false;
+	audio_output_info ai{};
+	ai.name = "Broadcast Cut Audio";
+	ai.samples_per_sec = rate;
+	ai.format = AUDIO_FORMAT_FLOAT_PLANAR;
+	ai.speakers = SPEAKERS_STEREO;
+	ai.input_callback = play_audio;
+	ai.input_param = this;
+	if (audio_output_open(&audio, &ai) != AUDIO_OUTPUT_SUCCESS) {
+		error = QStringLiteral("Could not create the protected audio output.");
 		return false;
 	}
 	audio_convert_info ac{rate, AUDIO_FORMAT_FLOAT_PLANAR, SPEAKERS_STEREO, false};
@@ -203,6 +227,8 @@ ProtectedFeed::~ProtectedFeed()
 	}
 	if (audio)
 		audio_output_close(audio);
+	if (camera_video && camera_video != video)
+		video_output_close(camera_video);
 	if (view) {
 		obs_view_remove(view);
 		obs_view_set_source(view, 0, nullptr);
@@ -246,17 +272,30 @@ void ProtectedFeed::capture_video(void *data, video_data *frame)
 		f.source_frame.data[2] = content + y + y / 4;
 		f.source_frame.timestamp = frame->timestamp;
 		obs_source_output_video(f.source, &f.source_frame);
-		return;
+		if (!f.camera_video)
+			return;
 	}
+	f.writeVideo(f.camera_video ? f.camera_video : f.video, content, frame->timestamp);
+}
+
+void ProtectedFeed::finishCamera()
+{
+	if (camera_video)
+		writeVideo(camera_video, slate.data(), os_gettime_ns());
+}
+
+void ProtectedFeed::writeVideo(video_t *target, const uint8_t *content, uint64_t timestamp)
+{
+	std::lock_guard<std::mutex> lock(video_mutex);
 	video_frame out{};
-	if (!video_output_lock_frame(f.video, &out, 1, frame->timestamp))
+	if (!video_output_lock_frame(target, &out, 1, timestamp))
 		return;
 	for (size_t p = 0; p < 3; ++p) {
-		const size_t w = p ? f.width / 2 : f.width, h = p ? f.height / 2 : f.height;
+		const size_t w = p ? width / 2 : width, h = p ? height / 2 : height;
 		copy_rows(out.data[p], out.linesize[p], content, w, w, h);
 		content += w * h;
 	}
-	video_output_unlock_frame(f.video);
+	video_output_unlock_frame(target);
 }
 
 void ProtectedFeed::capture_audio(void *data, size_t mix, audio_data *chunk)
@@ -290,6 +329,8 @@ bool ProtectedFeed::play_audio(void *data, uint64_t start, uint64_t, uint64_t *t
 	if (start < f.delay_ns)
 		return true;
 	uint64_t target = start - f.delay_ns;
+	if (!f.gate.allows(target))
+		return true;
 	std::lock_guard<std::mutex> lock(f.audio_mutex);
 	for (size_t mix = 0; mix < 2; ++mix) {
 		if (!(mixes & (1u << mix)))

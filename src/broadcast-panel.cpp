@@ -20,6 +20,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
+#include <QCheckBox>
 #include <QRegularExpression>
 #include <algorithm>
 #include <memory>
@@ -28,72 +29,66 @@ namespace {
 const char dock_id[] = "broadcast-cut.controls";
 const char key_id[] = "BroadcastCut.Toggle";
 enum class RunState { idle, preparing, running, stopping };
-enum OutputMode { Stream = 1, Record = 2, StreamAndRecord = Stream | Record };
+enum OutputMode { Stream = 1, Record = 2, Camera = 4, StreamAndRecord = Stream | Record };
 
 class Panel final : public QWidget {
 public:
 	explicit Panel(const QString &file) : settings(file, QSettings::IniFormat)
 	{
-		auto *form = new QFormLayout(this);
-		mode = new QComboBox;
-		mode->addItem(tr("Stream and record"), StreamAndRecord);
-		mode->addItem(tr("Stream only"), Stream);
-		mode->addItem(tr("Record only"), Record);
+		auto *layout = new QVBoxLayout(this);
+		auto *outputsLabel = new QLabel(tr("Outputs"));
+		outputsLabel->setProperty("class", "text-bold");
+		layout->addWidget(outputsLabel);
+		auto *outputs = new QHBoxLayout;
+		outputs->setSpacing(2 * layout->spacing());
+		stream = new QCheckBox(tr("Stream"));
+		record = new QCheckBox(tr("Record"));
+		camera = new QCheckBox(tr("Virtual camera"));
 		const int previousMode = settings.value("record_only", false).toBool() ? Record : StreamAndRecord;
 		const int savedMode = settings.value("output_mode", previousMode).toInt();
-		mode->setCurrentIndex(std::max(0, mode->findData(savedMode)));
-		form->addRow(tr("Output"), mode);
+		for (auto *box : {stream, record, camera})
+			outputs->addWidget(box);
+		stream->setChecked(savedMode & Stream);
+		record->setChecked(savedMode & Record);
+		camera->setChecked(savedMode & Camera);
+		outputs->addStretch();
+		layout->addLayout(outputs);
+		auto *form = new QFormLayout;
+		form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+		layout->addSpacing(layout->spacing());
+		layout->addLayout(form);
 		prefix = new QLineEdit(settings.value("recording_prefix", "Broadcast Cut").toString());
 		prefix->setMaxLength(64);
 		prefix->setPlaceholderText(tr("Timestamp only"));
 		form->addRow(tr("Recording prefix"), prefix);
-		prefix->setEnabled(savedMode & Record);
 		delay = new QComboBox;
 		for (int ms : safety_delays_ms)
 			delay->addItem(tr("%1 s").arg(ms / 1000.0), ms);
 		delay->setCurrentIndex(
 			std::max(0, delay->findData(settings.value("delay_ms", safety_delays_ms.front()).toInt())));
 		form->addRow(tr("Safety delay"), delay);
-		image = settings.value("image").toString();
-		auto *imageRow = new QHBoxLayout;
-		pick = new QPushButton;
-		clear = new QPushButton(tr("Clear"));
-		imageRow->addWidget(pick, 1);
-		imageRow->addWidget(clear);
-		form->addRow(tr("Cover image"), imageRow);
-		updateImageLabel();
+		addFileRow(form, image, "image", tr("Cover image"), tr("Choose image… (black)"),
+			   tr("Images (*.png *.jpg *.jpeg *.bmp *.webp)"));
 		start = new QPushButton(startLabel());
 		start->setCheckable(true);
-		connect(mode, &QComboBox::currentIndexChanged, this, [this] {
-			settings.setValue("output_mode", mode->currentData().toInt());
-			prefix->setEnabled(mode->currentData().toInt() & Record);
-			start->setText(startLabel());
-		});
+		for (auto *box : {stream, record, camera})
+			connect(box, &QCheckBox::toggled, this, [this] {
+				settings.setValue("output_mode", outputMode());
+				updateOptions();
+			});
 		connect(prefix, &QLineEdit::textChanged, this,
 			[this](const QString &text) { settings.setValue("recording_prefix", text); });
 		cut = new QPushButton(tr("Cut broadcast"));
 		cut->setCheckable(true);
 		cut->setEnabled(false);
-		status = new QLabel(tr("Start here to use Broadcast Cut. The regular OBS controls bypass the cut."));
+		status = new QLabel(tr("Start from this dock to protect the selected outputs."));
+		status->setTextFormat(Qt::PlainText);
 		status->setWordWrap(true);
-		form->addRow(start);
-		form->addRow(cut);
-		form->addRow(status);
-		connect(pick, &QPushButton::clicked, this, [this] {
-			const QString file =
-				QFileDialog::getOpenFileName(this, tr("Choose a cover image"), image,
-							     tr("Images (*.png *.jpg *.jpeg *.bmp *.webp)"));
-			if (!file.isEmpty()) {
-				image = file;
-				settings.setValue("image", file);
-				updateImageLabel();
-			}
-		});
-		connect(clear, &QPushButton::clicked, this, [this] {
-			image.clear();
-			settings.remove("image");
-			updateImageLabel();
-		});
+		layout->addWidget(start);
+		layout->addWidget(cut);
+		layout->addWidget(status);
+		layout->addStretch();
+		updateOptions();
 		connect(delay, &QComboBox::currentIndexChanged, this,
 			[this] { settings.setValue("delay_ms", delay->currentData()); });
 		connect(start, &QPushButton::clicked, this, [this] {
@@ -147,34 +142,92 @@ public:
 	}
 
 private:
+	struct FileRow {
+		QString path;
+		QPushButton *pick, *clear;
+	};
+	void addFileRow(QFormLayout *form, FileRow &field, const char *key, const QString &label, const QString &empty,
+			const QString &filter)
+	{
+		field.path = settings.value(key).toString();
+		auto *row = new QHBoxLayout;
+		field.pick = new QPushButton;
+		field.pick->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+		field.clear = new QPushButton(tr("Clear"));
+		row->addWidget(field.pick, 1);
+		row->addWidget(field.clear);
+		form->addRow(label, row);
+		auto refreshLabel = [&field, empty] {
+			field.pick->setText(field.path.isEmpty() ? empty : QFileInfo(field.path).fileName());
+			field.pick->setToolTip(field.path);
+			field.clear->setVisible(!field.path.isEmpty());
+		};
+		refreshLabel();
+		connect(field.pick, &QPushButton::clicked, this, [this, &field, key, label, filter, refreshLabel] {
+			auto path = QFileDialog::getOpenFileName(this, label, field.path, filter);
+			if (path.isEmpty())
+				return;
+			field.path = path;
+			settings.setValue(key, path);
+			refreshLabel();
+			updateOptions();
+		});
+		connect(field.clear, &QPushButton::clicked, this, [this, &field, key, refreshLabel] {
+			field.path.clear();
+			settings.remove(key);
+			refreshLabel();
+			updateOptions();
+		});
+	}
+	int outputMode() const
+	{
+		return (stream->isChecked() ? Stream : 0) | (record->isChecked() ? Record : 0) |
+		       (camera->isChecked() ? Camera : 0);
+	}
+	static int streamTrack(config_t *profile)
+	{
+		const char *mode = profile ? config_get_string(profile, "Output", "Mode") : nullptr;
+		return mode && strcmp(mode, "Advanced") == 0
+			       ? std::clamp(int(config_get_int(profile, "AdvOut", "TrackIndex")), 1,
+					    int(MAX_AUDIO_MIXES))
+			       : 1;
+	}
 	QString startLabel() const
 	{
-		switch (mode->currentData().toInt()) {
+		switch (outputMode()) {
 		case Stream:
 			return tr("Start protected stream");
 		case Record:
 			return tr("Start protected recording");
-		default:
+		case StreamAndRecord:
 			return tr("Start protected stream and recording");
+		case Camera:
+			return tr("Start protected virtual camera");
+		default:
+			return tr("Start protected outputs");
 		}
 	}
-	void updateImageLabel()
+	void updateOptions()
 	{
-		pick->setText(image.isEmpty() ? tr("Choose image… (black)") : QFileInfo(image).fileName());
-		pick->setToolTip(image);
-		clear->setEnabled(!image.isEmpty());
+		const bool idle = state == RunState::idle;
+		for (auto *box : {stream, record, camera})
+			box->setEnabled(idle);
+		prefix->setEnabled(idle && record->isChecked());
+		delay->setEnabled(idle);
+		image.pick->setEnabled(idle && (stream->isChecked() || record->isChecked() || camera->isChecked()));
+		image.clear->setEnabled(image.pick->isEnabled() && !image.path.isEmpty());
+		if (idle) {
+			start->setEnabled(outputMode() != 0);
+			start->setText(startLabel());
+		}
 	}
 	void enableControls(bool idle)
 	{
-		mode->setEnabled(idle);
-		prefix->setEnabled(idle && (mode->currentData().toInt() & Record));
-		delay->setEnabled(idle);
-		pick->setEnabled(idle);
-		clear->setEnabled(idle && !image.isEmpty());
+		updateOptions();
 		cut->setEnabled(!idle);
 		cut->setChecked(false);
 		cut->setText(tr("Cut broadcast"));
-		start->setEnabled(true);
+		start->setEnabled(!idle || outputMode() != 0);
 		start->setChecked(state == RunState::running || state == RunState::stopping);
 		start->setText(idle ? startLabel() : tr("Stop protected output"));
 	}
@@ -184,7 +237,7 @@ private:
 			status->setText(tr("Stop the regular OBS output before starting a protected session."));
 			return;
 		}
-		const int outputs = mode->currentData().toInt();
+		const int outputs = outputMode();
 		obs_service_t *service = (outputs & Stream) ? obs_frontend_get_streaming_service() : nullptr;
 		if ((outputs & Stream) && !service) {
 			status->setText(tr("Set up a streaming service in OBS Settings → Stream."));
@@ -212,13 +265,9 @@ private:
 			path = QDir(folder).filePath((name.isEmpty() ? timestamp : name + " " + timestamp) + ".mp4");
 		}
 		config_t *profile = obs_frontend_get_profile_config();
-		int track = 1;
+		const int track = streamTrack(profile);
 		int bitrate = 6000;
 		if (profile) {
-			const char *outputMode = config_get_string(profile, "Output", "Mode");
-			if (outputMode && strcmp(outputMode, "Advanced") == 0)
-				track = std::clamp(int(config_get_int(profile, "AdvOut", "TrackIndex")), 1,
-						   int(MAX_AUDIO_MIXES));
 			int configuredBitrate = int(config_get_int(profile, "SimpleOutput", "VBitrate"));
 			if (configuredBitrate >= 100 && configuredBitrate <= 100000)
 				bitrate = configuredBitrate;
@@ -275,8 +324,14 @@ private:
 	{
 		auto next = std::make_unique<BroadcastSession>();
 		QString error;
-		if (!next->start(delay->currentData().toInt(), image, size_t(track - 1), bitrate, path, service, error,
-				 plan)) {
+		SessionOptions options;
+		options.delay_ms = delay->currentData().toInt();
+		options.track = size_t(track - 1);
+		options.bitrate = bitrate;
+		options.recording_path = path;
+		options.image = image.path;
+		options.virtual_camera = camera->isChecked();
+		if (!next->start(options, service, error, plan)) {
 			status->setText(error);
 			return;
 		}
@@ -312,6 +367,10 @@ private:
 		if (!session)
 			return;
 		auto &s = *session;
+		if (state == RunState::running && s.hasCamera() && !s.cameraActive()) {
+			failure = tr("Virtual camera stopped.");
+			stop();
+		}
 		if (state == RunState::running && (s.recording.ended || s.streaming.ended)) {
 			auto &dest = s.streaming.ended ? s.streaming : s.recording;
 			const char *detail = obs_output_get_last_error(dest.output);
@@ -322,13 +381,13 @@ private:
 		}
 		if (state == RunState::stopping) {
 			if ((!s.recording.requested || s.recording.ended) &&
-			    (!s.streaming.requested || s.streaming.ended)) {
+			    (!s.streaming.requested || s.streaming.ended) && !s.cameraActive()) {
 				auto path = s.recording.requested ? s.path : QString();
 				session.reset();
 				state = RunState::idle;
 				enableControls(true);
 				if (path.isEmpty())
-					status->setText(failure.isEmpty() ? tr("Protected stream stopped.") : failure);
+					status->setText(failure.isEmpty() ? tr("Protected output stopped.") : failure);
 				else
 					status->setText((failure.isEmpty() ? QString() : failure + "\n") +
 							tr("Recording path: %1").arg(QDir::toNativeSeparators(path)));
@@ -363,15 +422,19 @@ private:
 			destinations << tr("Twitch Enhanced (%1 video tracks)").arg(s.qualities);
 		if (s.recording.requested)
 			destinations << tr("Recording");
+		if (s.hasCamera())
+			destinations << tr("Virtual camera");
 		status->setText(destinations.join(" · ") + " · " + guard);
 	}
 
-	QComboBox *mode, *delay;
+	QComboBox *delay;
+	QCheckBox *stream, *record, *camera;
 	QLineEdit *prefix;
-	QPushButton *pick, *clear, *start, *cut;
+	FileRow image;
+	QPushButton *start, *cut;
 	QLabel *status;
 	QTimer timer;
-	QString image, failure;
+	QString failure;
 	RunState state = RunState::idle;
 	uint64_t ready_at = 0;
 	uint64_t force_at = 0;

@@ -15,17 +15,21 @@ struct Destination {
 
 class BroadcastSession {
 public:
-	bool start(int delay_ms, const QString &image, size_t track, int bitrate, const QString &file,
-		   obs_service_t *destination, QString &error, const EnhancedPlan *enhanced = nullptr);
+	bool start(const SessionOptions &options, obs_service_t *destination, QString &error,
+		   const EnhancedPlan *enhanced = nullptr);
 	~BroadcastSession();
 	void stop(bool force = false);
 	bool waitingForRecording() const { return qualities && recording.output && !recording.requested; }
+	bool cameraActive() const;
+	bool hasCamera() const { return camera != nullptr; }
 	ProtectedFeed feed;
 	QString path;
 	size_t qualities = 0;
 	Destination recording, streaming;
 
 private:
+	void stopCamera();
+	OBSOutputAutoRelease camera;
 	bool reserved = false;
 	QThreadPool stop_worker;
 	EnhancedEncoders enhanced_encoders;
