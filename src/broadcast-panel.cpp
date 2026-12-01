@@ -20,7 +20,7 @@
 #include <QSettings>
 #include <QStandardPaths>
 #include <QTimer>
-#include <QUuid>
+#include <QRegularExpression>
 #include <algorithm>
 #include <memory>
 
@@ -43,6 +43,11 @@ public:
 		const int savedMode = settings.value("output_mode", previousMode).toInt();
 		mode->setCurrentIndex(std::max(0, mode->findData(savedMode)));
 		form->addRow(tr("Output"), mode);
+		prefix = new QLineEdit(settings.value("recording_prefix", "Broadcast Cut").toString());
+		prefix->setMaxLength(64);
+		prefix->setPlaceholderText(tr("Timestamp only"));
+		form->addRow(tr("Recording prefix"), prefix);
+		prefix->setEnabled(savedMode & Record);
 		delay = new QComboBox;
 		for (int ms : safety_delays_ms)
 			delay->addItem(tr("%1 s").arg(ms / 1000.0), ms);
@@ -61,8 +66,11 @@ public:
 		start->setCheckable(true);
 		connect(mode, &QComboBox::currentIndexChanged, this, [this] {
 			settings.setValue("output_mode", mode->currentData().toInt());
+			prefix->setEnabled(mode->currentData().toInt() & Record);
 			start->setText(startLabel());
 		});
+		connect(prefix, &QLineEdit::textChanged, this,
+			[this](const QString &text) { settings.setValue("recording_prefix", text); });
 		cut = new QPushButton(tr("Cut broadcast"));
 		cut->setCheckable(true);
 		cut->setEnabled(false);
@@ -159,6 +167,7 @@ private:
 	void enableControls(bool idle)
 	{
 		mode->setEnabled(idle);
+		prefix->setEnabled(idle && (mode->currentData().toInt() & Record));
 		delay->setEnabled(idle);
 		pick->setEnabled(idle);
 		clear->setEnabled(idle && !image.isEmpty());
@@ -192,10 +201,15 @@ private:
 				status->setText(tr("Choose a writable recording folder in OBS Settings → Output."));
 				return;
 			}
-			const QString filename = "Broadcast Cut " +
-						 QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss") + " " +
-						 QUuid::createUuid().toString(QUuid::WithoutBraces).left(8) + ".mp4";
-			path = QDir(folder).filePath(filename);
+			const QString name = prefix->text().trimmed();
+			static const QRegularExpression invalid(QStringLiteral(R"([<>:"/\\|?*\x00-\x1f])"));
+			if (name.contains(invalid)) {
+				status->setText(tr(
+					"Use a filename prefix without path separators or reserved filename characters."));
+				return;
+			}
+			const QString timestamp = QDateTime::currentDateTime().toString("yyyy-MM-dd HH-mm-ss");
+			path = QDir(folder).filePath((name.isEmpty() ? timestamp : name + " " + timestamp) + ".mp4");
 		}
 		config_t *profile = obs_frontend_get_profile_config();
 		int track = 1;
@@ -353,6 +367,7 @@ private:
 	}
 
 	QComboBox *mode, *delay;
+	QLineEdit *prefix;
 	QPushButton *pick, *clear, *start, *cut;
 	QLabel *status;
 	QTimer timer;

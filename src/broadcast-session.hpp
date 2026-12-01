@@ -26,6 +26,7 @@ public:
 	Destination recording, streaming;
 
 private:
+	bool reserved = false;
 	QThreadPool stop_worker;
 	EnhancedEncoders enhanced_encoders;
 	OBSEncoderAutoRelease video_encoder, audio_encoder;

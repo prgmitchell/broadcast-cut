@@ -12,7 +12,7 @@ Close OBS and install the package for your platform.
 
 ## Use it
 
-1. Open **Docks → Broadcast Cut**. Choose a delay and an optional cover image. An empty image gives you a black screen.
+1. Open **Docks → Broadcast Cut**. Choose a delay and an optional cover image. An empty image gives you a black screen. For recordings, you can change the prefix or leave it blank for just the timestamp. For example, `Match` produces `Match 2026-11-30 18-45-00.mp4`.
 2. Choose **Stream only**, **Record only**, or **Stream and record**. Start from the dock. The regular OBS buttons bypass the delay.
 3. When something happens, press **Cut broadcast** before the delay runs out. The buffered footage is discarded, the cover goes up, and the audio goes silent.
 4. Press **Resume broadcast** when it’s safe. The cover stays up for one full delay while fresh footage fills the buffer.

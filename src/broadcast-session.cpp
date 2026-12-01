@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #include "broadcast-session.hpp"
+#include <QFile>
 #include <QFileInfo>
 
 void Destination::attach(obs_output_t *handle)
@@ -54,10 +55,6 @@ bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, i
 		error = QStringLiteral("Choose a streaming or recording destination.");
 		return false;
 	}
-	if (!path.isEmpty() && QFileInfo::exists(path)) {
-		error = QStringLiteral("The recording already exists. Choose a new filename.");
-		return false;
-	}
 	if (destination && !enhanced) {
 		const char *protocol = obs_service_get_protocol(destination);
 		if (!protocol || (strcmp(protocol, "RTMP") && strcmp(protocol, "RTMPS"))) {
@@ -75,6 +72,16 @@ bool BroadcastSession::start(int delay_ms, const QString &image, size_t track, i
 	if (!feed.open(delay_ms, track, image, error, enhanced != nullptr, enhanced ? enhanced->vod_track : -1))
 		return false;
 	if (!path.isEmpty()) {
+		QFile reservation(path);
+		if (!reservation.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+			error = QFileInfo::exists(path)
+					? QStringLiteral(
+						  "A recording with that timestamp already exists. Start again for a new timestamp.")
+					: reservation.errorString();
+			return false;
+		}
+		reserved = true;
+		reservation.close();
 		OBSDataAutoRelease rc = obs_data_create();
 		obs_data_set_string(rc, "path", path.toUtf8().constData());
 		recording.attach(obs_output_create("mp4_output", "Broadcast Cut recording", rc, nullptr));
@@ -145,4 +152,6 @@ BroadcastSession::~BroadcastSession()
 			obs_output_force_stop(d->output);
 		d->output = nullptr;
 	}
+	if (reserved && QFileInfo(path).size() == 0)
+		QFile::remove(path);
 }
