@@ -151,9 +151,11 @@ jobs:
       - uses: actions/checkout@v6
       - name: Install build dependencies
         run: |
-          sudo add-apt-repository --yes ppa:obsproject/obs-studio
+          deb="OBS-Studio-32.2.0-Ubuntu-24.04-x86_64.deb"
+          curl --fail --location --retry 3 --output "$RUNNER_TEMP/$deb" "https://github.com/obsproject/obs-studio/releases/download/32.2.0/$deb"
+          echo "4b691bef1eabba502e6d7592f87d09049af56d00d83f06087a7b447cc7c19d98  $RUNNER_TEMP/$deb" | sha256sum --check
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config dpkg-dev file libgles2-mesa-dev libsimde-dev obs-studio qt6-base-dev libpci-dev libcurl4-openssl-dev nlohmann-json3-dev
+          sudo apt-get install -y --no-install-recommends build-essential ninja-build pkg-config dpkg-dev file libgles2-mesa-dev libsimde-dev "$RUNNER_TEMP/$deb" qt6-base-dev libpci-dev libcurl4-openssl-dev nlohmann-json3-dev
       - name: Build and package
         run: |
           cmake --preset ubuntu-ci-x86_64 -DENABLE_CCACHE=OFF -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
