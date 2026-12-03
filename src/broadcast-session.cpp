@@ -49,8 +49,8 @@ void Destination::stop(bool force)
 		obs_output_stop(output);
 }
 
-bool BroadcastSession::start(const SessionOptions &options, obs_service_t *destination, QString &error,
-			     const EnhancedPlan *enhanced)
+bool BroadcastSession::prepare(const SessionOptions &options, obs_service_t *destination, QString &error,
+			       const EnhancedPlan *enhanced)
 {
 	path = options.recording_path;
 	const bool with_video = destination || !path.isEmpty() || options.virtual_camera;
@@ -83,8 +83,7 @@ bool BroadcastSession::start(const SessionOptions &options, obs_service_t *desti
 	}
 	if (!feed.open(options, error, with_video, enhanced != nullptr, enhanced ? enhanced->vod_track : -1))
 		return false;
-	if (options.monitor_audio && !monitor.open(feed.audio, error))
-		return false;
+	monitor_requested = options.monitor_audio;
 	if (!path.isEmpty()) {
 		QFile reservation(path);
 		if (!reservation.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
@@ -139,7 +138,22 @@ bool BroadcastSession::start(const SessionOptions &options, obs_service_t *desti
 			obs_output_set_service(streaming.output, service);
 	}
 
+	return true;
+}
+
+bool BroadcastSession::startOutputs(QString &error)
+{
+	if (obs_frontend_streaming_active() || obs_frontend_recording_active()) {
+		error = QStringLiteral("Stop the regular OBS output before starting a protected session.");
+		return false;
+	}
+	if (monitor_requested && !monitor.open(feed.audio, error))
+		return false;
 	if (camera) {
+		if (obs_output_active(camera)) {
+			error = QStringLiteral("Stop the regular OBS Virtual Camera first.");
+			return false;
+		}
 		obs_output_set_media(camera, feed.camera_video, nullptr);
 		if (!obs_output_start(camera)) {
 			const char *detail = obs_output_get_last_error(camera);
@@ -148,11 +162,13 @@ bool BroadcastSession::start(const SessionOptions &options, obs_service_t *desti
 			return false;
 		}
 	}
-	if (waitingForRecording())
-		feed.gate.cut();
-	else if (!recording.start(QStringLiteral("Could not start the protected recording."), error))
+	if (!waitingForRecording() &&
+	    !recording.start(QStringLiteral("Could not start the protected recording."), error))
 		return false;
-	return streaming.start(QStringLiteral("Could not start the protected stream."), error);
+	if (!streaming.start(QStringLiteral("Could not start the protected stream."), error))
+		return false;
+	buffering = false;
+	return true;
 }
 
 bool BroadcastSession::cameraActive() const

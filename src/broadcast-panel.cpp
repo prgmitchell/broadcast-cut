@@ -150,13 +150,14 @@ public:
 		if (state != RunState::running || !session)
 			return;
 		operator_cut = !operator_cut;
-		if (!operator_cut && !session->waitingForRecording()) {
-			session->feed.gate.resume(os_gettime_ns());
-		} else {
+		if (operator_cut) {
 			session->feed.gate.cut();
-			if (operator_cut)
-				session->feed.cover.setActive(true);
+			session->feed.cover.setActive(true);
+		} else {
+			session->feed.gate.resume(os_gettime_ns());
 		}
+		cut->setChecked(operator_cut);
+		cut->setText(operator_cut ? tr("Resume broadcast") : tr("Cut broadcast"));
 		refresh();
 	}
 	void shutdown()
@@ -375,7 +376,7 @@ private:
 		options.virtual_camera = camera->isChecked();
 		options.monitor_audio = monitor->isChecked();
 		options.cover_sound = service || !path.isEmpty() || options.monitor_audio;
-		if (!next->start(options, service, error, plan)) {
+		if (!next->prepare(options, service, error, plan)) {
 			status->setText(error);
 			return;
 		}
@@ -411,6 +412,15 @@ private:
 		if (!session)
 			return;
 		auto &s = *session;
+		if (state == RunState::running && s.buffering) {
+			if (!s.feed.bufferReady()) {
+				status->setText(operator_cut ? tr("Filling safety delay · Cut active")
+							     : tr("Filling safety delay before starting output…"));
+				return;
+			}
+			if (!s.startOutputs(failure))
+				stop();
+		}
 		if (state == RunState::running && s.hasCamera() && !s.cameraActive()) {
 			failure = tr("Virtual camera stopped.");
 			stop();
@@ -446,16 +456,12 @@ private:
 				stop();
 				return;
 			}
-			if (!operator_cut)
-				s.feed.gate.resume(os_gettime_ns());
 		}
 		const bool covered = operator_cut;
 		const bool missing_cover = s.feed.cover.unavailable();
 		const bool ready = s.feed.programReady();
 		if (missing_cover || ready)
 			s.feed.cover.setActive(false);
-		cut->setChecked(covered);
-		cut->setText(covered ? tr("Resume broadcast") : tr("Cut broadcast"));
 		const QString guard = s.waitingForRecording() ? tr("Waiting for stream before recording")
 				      : covered               ? tr("Showing cover")
 				      : !ready                ? tr("Filling safety delay")

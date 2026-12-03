@@ -14,7 +14,7 @@ Close OBS and install the package for your platform.
 
 1. Open **Docks → Broadcast Cut**. Choose your outputs and safety delay. **Send audio to OBS monitoring device** works on its own or with any other output. The device name appears below the checkbox. For recordings, you can change the prefix or leave it blank for just the timestamp. For example, `Match` produces `Match 2026-11-30 18-45-00.mp4`.
 2. Choose a **Cover scene**, or leave **Black and silence** selected. Build the scene in OBS with the camera, filters, and sounds you want viewers to see and hear during a cut. Set music to loop in its Media Source properties.
-3. Start from the dock. Press **Cut broadcast** before the delay runs out to discard the buffered footage and show the cover scene live. Each audio track plays the sources assigned to it in that scene. The regular OBS start buttons bypass the delay.
+3. Start from the dock. The selected outputs start once the safety buffer fills. You can press **Cut broadcast** even while it fills. A cut discards the buffered footage and shows the cover scene live. Each audio track plays the sources assigned to it in that scene. The regular OBS start buttons bypass the delay.
 4. Press **Resume broadcast** when it’s safe. The cover stays up for one full delay while fresh footage fills the buffer.
 
 To reuse a cover from 0.2.0, add its image or audio file to an OBS scene and select that scene in the dock.

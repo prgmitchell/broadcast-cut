@@ -166,7 +166,8 @@ bool ProtectedFeed::open(const SessionOptions &options, QString &error, bool wit
 		return false;
 	}
 	audio_convert_info ac{rate, AUDIO_FORMAT_FLOAT_PLANAR, SPEAKERS_STEREO, false};
-	gate.resume(os_gettime_ns());
+	capture_start = os_gettime_ns();
+	gate.resume(capture_start);
 	obs_add_raw_audio_callback(track, &ac, capture_audio, this);
 	if (vod_track >= 0 && size_t(vod_track) != track)
 		obs_add_raw_audio_callback(size_t(vod_track), &ac, capture_audio, this);
@@ -202,6 +203,8 @@ ProtectedFeed::~ProtectedFeed()
 void ProtectedFeed::capture_video(void *data, video_data *frame)
 {
 	auto &f = *static_cast<ProtectedFeed *>(data);
+	if (frame->timestamp < f.capture_start)
+		return;
 	if (frame->timestamp <= f.last_video_ts)
 		f.oldest = f.next = f.count = 0;
 	f.last_video_ts = frame->timestamp;
@@ -222,10 +225,12 @@ void ProtectedFeed::capture_video(void *data, video_data *frame)
 		f.oldest = (f.oldest + 1) % f.slots;
 		--f.count;
 	}
+	const auto captured = f.timestamps[f.oldest];
+	if (target < f.capture_start)
+		return;
 	uint8_t *content;
-	if (f.timestamps[f.oldest] <= target && f.gate.allows(f.timestamps[f.oldest])) {
+	if (captured <= target && f.gate.allows(captured)) {
 		content = f.pixels.data() + f.oldest * f.frame_bytes;
-		f.program_video_ts = f.timestamps[f.oldest];
 	} else if (!(content = f.cover.videoFrame()))
 		content = f.slate.data();
 	if (f.source) {
@@ -235,10 +240,23 @@ void ProtectedFeed::capture_video(void *data, video_data *frame)
 		f.source_frame.data[2] = f.source_frame.data[1] + y / 4;
 		f.source_frame.timestamp = frame->timestamp;
 		obs_source_output_video(f.source, &f.source_frame);
-		if (!f.camera_video)
-			return;
 	}
-	f.writeVideo(f.camera_video ? f.camera_video : f.video, content, frame->timestamp);
+	if (!f.source || f.camera_video)
+		f.writeVideo(f.camera_video ? f.camera_video : f.video, content, frame->timestamp);
+	f.program_video_ts = captured <= target ? captured : 0;
+}
+
+bool ProtectedFeed::bufferReady()
+{
+	if (video && !program_video_ts.load())
+		return false;
+	if (!with_audio)
+		return true;
+	std::lock_guard<std::mutex> lock(audio_mutex);
+	const auto full = [this](const auto &queue) {
+		return !queue.empty() && queue.back().timestamp - queue.front().timestamp >= delay_ns;
+	};
+	return full(blocks[0]) && (vod_track < 0 || size_t(vod_track) == track || full(blocks[1]));
 }
 
 bool ProtectedFeed::programReady() const
@@ -270,6 +288,8 @@ void ProtectedFeed::writeVideo(video_t *target, const uint8_t *content, uint64_t
 void ProtectedFeed::capture_audio(void *data, size_t mix, audio_data *chunk)
 {
 	auto &f = *static_cast<ProtectedFeed *>(data);
+	if (chunk->timestamp < f.capture_start)
+		return;
 	std::lock_guard<std::mutex> lock(f.audio_mutex);
 	auto &queue = f.blocks[mix == f.track ? 0 : 1];
 	if (!queue.empty() && chunk->timestamp < queue.back().timestamp)

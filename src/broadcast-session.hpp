@@ -16,8 +16,9 @@ struct Destination {
 
 class BroadcastSession {
 public:
-	bool start(const SessionOptions &options, obs_service_t *destination, QString &error,
-		   const EnhancedPlan *enhanced = nullptr);
+	bool prepare(const SessionOptions &options, obs_service_t *destination, QString &error,
+		     const EnhancedPlan *enhanced = nullptr);
+	bool startOutputs(QString &error);
 	~BroadcastSession();
 	void stop(bool force = false);
 	bool waitingForRecording() const { return qualities && recording.output && !recording.requested; }
@@ -26,6 +27,7 @@ public:
 	ProtectedFeed feed;
 	CableMonitor monitor;
 	QString path;
+	bool buffering = true;
 	size_t qualities = 0;
 	Destination recording, streaming;
 
@@ -33,6 +35,7 @@ private:
 	void stopCamera();
 	OBSOutputAutoRelease camera;
 	bool reserved = false;
+	bool monitor_requested = false;
 	QThreadPool stop_worker;
 	EnhancedEncoders enhanced_encoders;
 	OBSEncoderAutoRelease video_encoder, audio_encoder;

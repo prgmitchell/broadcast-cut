@@ -55,7 +55,6 @@ bool CoverScene::open(const QString &uuid, const video_scale_info *format, uint3
 			}
 		}
 	}
-	setActive(true);
 	return true;
 }
 

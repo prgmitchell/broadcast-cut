@@ -19,11 +19,13 @@ public:
 	video_t *video = nullptr;
 	video_t *camera_video = nullptr;
 	void finishCamera();
+	bool bufferReady();
 	bool programReady() const;
 	audio_t *audio = nullptr;
 
 private:
 	uint64_t delay_ns = 0;
+	uint64_t capture_start = 0;
 	std::atomic<uint64_t> program_video_ts{0}, program_audio_ts{0};
 	bool with_audio = false;
 	struct AudioBlock {
