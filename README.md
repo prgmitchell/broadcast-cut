@@ -2,6 +2,8 @@
 
 Broadcast Cut delays your stream, recording, or virtual camera by 0.5 to 10 seconds. Your OBS preview stays live, giving you time to cut an unexpected moment before it reaches viewers.
 
+<img width="369" height="377" alt="image" src="https://github.com/user-attachments/assets/4cad3b07-778b-4322-8a91-b466540390ce" />
+
 ## Install
 
 Close OBS and download the package for your platform from [Releases](https://github.com/prgmitchell/broadcast-cut/releases/latest).
